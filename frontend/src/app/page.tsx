@@ -132,8 +132,19 @@ export default function Page() {
   const [copied, setCopied] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [backendUrl, setBackendUrl] = useState("http://localhost:8000");
+  const [backendUrl, setBackendUrl] = useState(
+    process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000"
+  );
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [parallelThreads, setParallelThreads] = useState("2");
+  const [auditHistory, setAuditHistory] = useState<Array<{
+    id: string;
+    language: string;
+    alerts: number;
+    healthScore: number;
+    status: string;
+    githubUrl?: string;
+  }>>([]);
   
   // Custom API key configuration states
   const [apiType, setApiType] = useState<"paid" | "free">("paid");
@@ -153,14 +164,29 @@ export default function Page() {
     return defaultProvider;
   };
 
-  // Load configuration from localStorage on client side
+  const getAuthHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = process.env.NEXT_PUBLIC_API_TOKEN;
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  // Load configuration from storage on client side
   useEffect(() => {
     if (typeof window !== "undefined") {
       const savedUrl = localStorage.getItem("devpulse_backend_url");
       if (savedUrl) {
         setBackendUrl(savedUrl);
       }
-      const savedKey = localStorage.getItem("devpulse_gemini_api_key");
+      const savedThreads = localStorage.getItem("devpulse_parallel_threads");
+      if (savedThreads) {
+        setParallelThreads(savedThreads);
+      }
+      // Prefer sessionStorage for API keys so they are not persisted across browser restarts
+      const savedKey = sessionStorage.getItem("devpulse_gemini_api_key");
+      localStorage.removeItem("devpulse_gemini_api_key");
       const savedType = localStorage.getItem("devpulse_api_type") as any;
       const savedProvider = localStorage.getItem("devpulse_selected_provider") as any;
       
@@ -195,7 +221,7 @@ export default function Page() {
     try {
       const res = await fetch(`${backendUrl}/api/validate-key`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           provider: detected,
           api_key: geminiApiKey
@@ -208,7 +234,7 @@ export default function Page() {
       }
 
       setValidationStatus("success");
-      localStorage.setItem("devpulse_gemini_api_key", geminiApiKey);
+      sessionStorage.setItem("devpulse_gemini_api_key", geminiApiKey);
       localStorage.setItem("devpulse_api_type", type);
       localStorage.setItem("devpulse_selected_provider", detected);
       
@@ -230,7 +256,7 @@ export default function Page() {
   useEffect(() => {
     const checkStatus = async () => {
       try {
-        const res = await fetch(`${backendUrl}/api/incidents`); // Check server status
+        const res = await fetch(`${backendUrl}/api/health`); // Check server status
         if (res.ok) {
           setBackendOnline(true);
         } else {
@@ -261,6 +287,7 @@ export default function Page() {
     const logs = [
       "🤖 [Orchestrator] Initializing multi-agent review workspace...",
       `📂 [System] Loading code context for programming language: ${language.toUpperCase()}`,
+      ...(githubUrl.trim() ? [`🔗 [System] Target repository: ${githubUrl.trim()}`] : []),
       "🚀 [Orchestrator] Spawned 'SecOps-Agent' (Senior Security Auditor)",
       "🚀 [Orchestrator] Spawned 'PerfScale-Agent' (Principal Systems Architect)"
     ];
@@ -290,6 +317,17 @@ export default function Page() {
       setCurrentStepText("Compiling final analysis...");
       await new Promise((r) => setTimeout(r, 600));
       setResults(MOCK_DEMO_RESULTS);
+      setAuditHistory((prev) => [
+        {
+          id: `AUD-${Math.random().toString(16).slice(2, 6)}`,
+          language,
+          alerts: MOCK_DEMO_RESULTS.security_alerts,
+          healthScore: MOCK_DEMO_RESULTS.health_score,
+          status: MOCK_DEMO_RESULTS.security_alerts > 0 ? "Needs Fix" : "Approved",
+          githubUrl: githubUrl.trim() || undefined,
+        },
+        ...prev,
+      ]);
       setIsAnalyzing(false);
       return;
     }
@@ -297,7 +335,7 @@ export default function Page() {
     try {
       const res = await fetch(`${backendUrl}/api/analyze`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           code_content: codeContent,
           language: language,
@@ -323,6 +361,17 @@ export default function Page() {
       await new Promise((r) => setTimeout(r, 600));
 
       setResults(data);
+      setAuditHistory((prev) => [
+        {
+          id: `AUD-${Math.random().toString(16).slice(2, 6)}`,
+          language,
+          alerts: data.security_alerts,
+          healthScore: data.health_score,
+          status: data.security_alerts > 0 ? "Needs Fix" : "Approved",
+          githubUrl: githubUrl.trim() || undefined,
+        },
+        ...prev,
+      ]);
     } catch (err: any) {
       console.error(err);
       setAgentLogs((prev) => [
@@ -348,6 +397,7 @@ export default function Page() {
     if (!results) return;
     const reportText = `# DevPulse AI Code Review Report
 Language: ${language.toUpperCase()}
+${githubUrl.trim() ? `Repository: ${githubUrl.trim()}\n` : ""}
 
 ## 📊 Code Quality Metrics
 - Code Health Score: ${results.health_score}/100
@@ -498,7 +548,9 @@ ${results.refactored_code}
           <div className="flex items-center gap-3">
             <span className="text-xs px-3 py-1.5 rounded-full border border-indigo-500/20 bg-indigo-500/5 text-indigo-400 font-medium flex items-center gap-1.5">
               <Cpu className="h-3.5 w-3.5 animate-pulse" />
-              Gemini 1.5 Pro Connected
+              {geminiApiKey === "demo_mode_bypass"
+                ? "Local Demo Sandbox"
+                : `${selectedProvider.toUpperCase()} ${backendOnline ? "Connected" : "Offline"}`}
             </span>
           </div>
         </header>
@@ -810,7 +862,7 @@ ${results.refactored_code}
                           <h4 className="text-sm font-semibold text-emerald-400 font-sans">Agent 2: Performance Optimizer Report</h4>
                         </div>
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-400/30">
-                          {results.performance_boost > 50 ? "SPEEDUP +65%" : "STABLE"}
+                          {results.performance_boost > 50 ? `SPEEDUP +${results.performance_boost}%` : "STABLE"}
                         </span>
                       </div>
 
@@ -921,16 +973,24 @@ ${results.refactored_code}
                 </div>
                 
                 <div className="w-full space-y-3">
-                  <div className="bg-slate-950 p-3 rounded-xl border border-slate-900 text-left text-xs font-mono text-slate-400 flex items-center justify-between">
-                    <span>npm install -g @devpulse-ai/github-action</span>
-                    <button className="p-1 hover:text-white cursor-pointer" onClick={() => copyToClipboard("npm install -g @devpulse-ai/github-action")}>
+                  <div className="bg-slate-950 p-3 rounded-xl border border-slate-900 text-left text-xs font-mono text-slate-400 flex items-center justify-between gap-2">
+                    <span className="truncate">{`curl -X POST ${backendUrl}/api/analyze -H "Content-Type: application/json" -d '{"language":"${language}"}'`}</span>
+                    <button
+                      type="button"
+                      className="p-1 hover:text-white cursor-pointer shrink-0"
+                      onClick={() => copyToClipboard(`curl -X POST ${backendUrl}/api/analyze -H "Content-Type: application/json" -d '{"language":"${language}"}'`)}
+                    >
                       <Copy className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
 
-                <button className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-xs font-semibold text-white transition-all cursor-pointer">
-                  Sync Repository Workspace
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("dashboard")}
+                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-xs font-semibold text-white transition-all cursor-pointer"
+                >
+                  Open Audit Workspace
                 </button>
               </div>
             </section>
@@ -956,36 +1016,39 @@ ${results.refactored_code}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50 text-xs">
-                    <tr className="hover:bg-slate-900/10">
-                      <td className="py-4 px-4 font-mono font-medium text-white">AUD-749c-d8</td>
-                      <td className="py-4 px-4 font-mono text-slate-400">Python</td>
-                      <td className="py-4 px-4">
-                        <span className="px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-[10px] font-medium text-rose-400">
-                          2 Critical SQLi
-                        </span>
-                      </td>
-                      <td className="py-4 px-4 font-mono font-medium text-white">35/100</td>
-                      <td className="py-4 px-4 text-right">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/10 border border-rose-500/20 text-rose-400">
-                          Needs Fix
-                        </span>
-                      </td>
-                    </tr>
-                    <tr className="hover:bg-slate-900/10">
-                      <td className="py-4 px-4 font-mono font-medium text-white">AUD-19ca-2f</td>
-                      <td className="py-4 px-4 font-mono text-slate-400">JavaScript</td>
-                      <td className="py-4 px-4">
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-medium text-emerald-400">
-                          0 Flaws
-                        </span>
-                      </td>
-                      <td className="py-4 px-4 font-mono font-medium text-white">92/100</td>
-                      <td className="py-4 px-4 text-right">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                          Approved
-                        </span>
-                      </td>
-                    </tr>
+                    {auditHistory.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 px-4 text-center text-slate-500">
+                          No audits run in this session yet. Run an analysis in the Workspace tab to record results here.
+                        </td>
+                      </tr>
+                    ) : (
+                      auditHistory.map((item) => (
+                        <tr key={item.id} className="hover:bg-slate-900/10">
+                          <td className="py-4 px-4 font-mono font-medium text-white">{item.id}</td>
+                          <td className="py-4 px-4 font-mono text-slate-400 capitalize">{item.language}</td>
+                          <td className="py-4 px-4">
+                            <span className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${
+                              item.alerts > 0
+                                ? "bg-rose-500/10 border-rose-500/20 text-rose-400"
+                                : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                            }`}>
+                              {item.alerts} {item.alerts === 1 ? "Alert" : "Alerts"}
+                            </span>
+                          </td>
+                          <td className="py-4 px-4 font-mono font-medium text-white">{item.healthScore}/100</td>
+                          <td className="py-4 px-4 text-right">
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium border ${
+                              item.status === "Needs Fix"
+                                ? "bg-rose-500/10 border-rose-500/20 text-rose-400"
+                                : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                            }`}>
+                              {item.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1031,7 +1094,11 @@ ${results.refactored_code}
 
                 <div className="space-y-2">
                   <label className="text-xs text-slate-400 font-medium">Parallel Threads Limit</label>
-                  <select className="bg-slate-900 border border-slate-800 text-slate-200 text-xs px-3 py-1.5 rounded-xl outline-none focus:border-indigo-500/50 w-full">
+                  <select
+                    value={parallelThreads}
+                    onChange={(e) => setParallelThreads(e.target.value)}
+                    className="bg-slate-900 border border-slate-800 text-slate-200 text-xs px-3 py-1.5 rounded-xl outline-none focus:border-indigo-500/50 w-full"
+                  >
                     <option value="2">2 (SecOps + PerfScale concurrent)</option>
                     <option value="4">4 (Multi-thread repository split)</option>
                     <option value="1">1 (Sequential execution)</option>
@@ -1044,7 +1111,8 @@ ${results.refactored_code}
                       const detected = detectProviderFromKey(geminiApiKey, selectedProvider);
                       const type = detected === "gemini" && geminiApiKey.startsWith("AIzaSy") ? "paid" : "free";
                       localStorage.setItem("devpulse_backend_url", backendUrl);
-                      localStorage.setItem("devpulse_gemini_api_key", geminiApiKey);
+                      localStorage.setItem("devpulse_parallel_threads", parallelThreads);
+                      sessionStorage.setItem("devpulse_gemini_api_key", geminiApiKey);
                       localStorage.setItem("devpulse_selected_provider", detected);
                       localStorage.setItem("devpulse_api_type", type);
                       setSelectedProvider(detected as any);
@@ -1065,7 +1133,7 @@ ${results.refactored_code}
         {/* FOOTER */}
         <footer className="w-full text-center border-t border-slate-800/60 py-6 mt-12 text-[10px] text-slate-500 shrink-0">
           <p>DevPulse AI © 2026 - Hackathon Submission. All Rights Reserved.</p>
-          <p className="mt-1">Powered by CrewAI Orchestrator Engine & Google Gemini 1.5 Pro Model.</p>
+          <p className="mt-1">Powered by LangGraph Orchestrator Engine &amp; Multi-Provider LLMs.</p>
         </footer>
       </main>
 

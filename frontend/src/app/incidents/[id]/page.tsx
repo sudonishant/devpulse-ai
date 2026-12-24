@@ -162,9 +162,26 @@ export default function IncidentRoomPage() {
     }));
   };
 
+  const getBackendHttpUrl = () => {
+    if (typeof window !== "undefined") {
+      return (
+        localStorage.getItem("devpulse_backend_url") ||
+        process.env.NEXT_PUBLIC_BACKEND_URL ||
+        "http://localhost:8000"
+      ).replace(/\/+$/, "");
+    }
+    return (process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000").replace(/\/+$/, "");
+  };
+
   // Connect to WebSocket on mount
   useEffect(() => {
-    const ws = new WebSocket(`ws://localhost:8000/ws/incidents/${incidentId}`);
+    const httpUrl = getBackendHttpUrl();
+    const wsBase = httpUrl.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+    const token = process.env.NEXT_PUBLIC_API_TOKEN;
+    const wsUrl = token
+      ? `${wsBase}/ws/incidents/${incidentId}?token=${encodeURIComponent(token)}`
+      : `${wsBase}/ws/incidents/${incidentId}`;
+    const ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
       setWsConnected(true);
@@ -229,10 +246,15 @@ export default function IncidentRoomPage() {
 
   const handleAction = async (action: "approve" | "reject", selectedOption?: any) => {
     try {
-      const url = `http://localhost:8000/api/incidents/${incidentId}/${action}`;
+      const url = `${getBackendHttpUrl()}/api/incidents/${incidentId}/${action}`;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const token = process.env.NEXT_PUBLIC_API_TOKEN;
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
       const options: RequestInit = {
         method: "POST",
-        headers: { "Content-Type": "application/json" }
+        headers
       };
       
       if (action === "approve" && selectedOption) {

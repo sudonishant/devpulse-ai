@@ -10,9 +10,21 @@ echo "Cleaning up ports 8000 and 3000..."
 fuser -k 8000/tcp 2>/dev/null
 fuser -k 3000/tcp 2>/dev/null
 
-# Activate virtual environment and start backend
-echo "Starting FastAPI Backend (port 8000)..."
-./backend/venv/bin/python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 > ./backend.log 2>&1 &
+# Resolve Python interpreter (prefer backend virtualenv if present, otherwise system python3)
+if [ -x "./backend/venv/bin/python" ]; then
+   PYTHON_BIN="./backend/venv/bin/python"
+elif [ -x "./backend/.venv/bin/python" ]; then
+   PYTHON_BIN="./backend/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+   PYTHON_BIN="python3"
+else
+   echo "✗ Python 3 not found. Please install Python 3.10+."
+   exit 1
+fi
+
+# Start backend
+echo "Starting FastAPI Backend (port 8000) using $PYTHON_BIN..."
+"$PYTHON_BIN" -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 > ./backend.log 2>&1 &
 BACKEND_PID=$!
 
 # Start Next.js frontend

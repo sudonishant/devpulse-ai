@@ -3,6 +3,9 @@ import subprocess
 import json
 import logging
 import os
+import select
+import threading
+import atexit
 
 logger = logging.getLogger("mcp_client")
 
@@ -23,6 +26,8 @@ class SplunkMCPClient:
             bufsize=1
         )
         self.request_id = 1
+        self._lock = threading.Lock()
+        atexit.register(self.close)
         
         # Start server initialization
         try:
@@ -36,36 +41,47 @@ class SplunkMCPClient:
             logger.error(f"Handshake failed: {e}")
             raise e
 
-    def send_request(self, method, params):
-        req = {
-            "jsonrpc": "2.0",
-            "id": self.request_id,
-            "method": method,
-            "params": params
-        }
-        curr_id = self.request_id
-        self.request_id += 1
-        
-        # Write JSON request line
-        logger.debug(f"Sending JSON-RPC Request: {req}")
-        self.process.stdin.write(json.dumps(req) + "\n")
-        self.process.stdin.flush()
-        
-        # Read JSON response line
-        line = self.process.stdout.readline()
-        if not line:
-            # Check stderr log to see what crashed
-            stderr_log = self.process.stderr.read()
-            raise RuntimeError(f"MCP Server terminated unexpectedly. Stderr: {stderr_log}")
-            
-        resp = json.loads(line)
-        logger.debug(f"Received JSON-RPC Response: {resp}")
-        
-        if "error" in resp:
-            err = resp["error"]
-            raise RuntimeError(f"MCP Error [{err.get('code')}]: {err.get('message')}")
-            
-        return resp.get("result")
+    def send_request(self, method, params, timeout: float = 15.0):
+        with self._lock:
+            if not self.process or self.process.poll() is not None:
+                raise RuntimeError("MCP Server process is not running.")
+
+            curr_id = self.request_id
+            req = {
+                "jsonrpc": "2.0",
+                "id": curr_id,
+                "method": method,
+                "params": params
+            }
+            self.request_id += 1
+
+            # Write JSON request line
+            logger.debug(f"Sending JSON-RPC Request: {req}")
+            self.process.stdin.write(json.dumps(req) + "\n")
+            self.process.stdin.flush()
+
+            # Wait for response with timeout to avoid hanging indefinitely
+            ready, _, _ = select.select([self.process.stdout], [], [], timeout)
+            if not ready:
+                raise TimeoutError(f"MCP Server timed out after {timeout}s waiting for '{method}' response.")
+
+            # Read JSON response line
+            line = self.process.stdout.readline()
+            if not line:
+                stderr_log = self.process.stderr.read() if self.process.stderr else ""
+                raise RuntimeError(f"MCP Server terminated unexpectedly. Stderr: {stderr_log}")
+
+            resp = json.loads(line)
+            logger.debug(f"Received JSON-RPC Response: {resp}")
+
+            if resp.get("id") != curr_id:
+                raise RuntimeError(f"Mismatched JSON-RPC response id: expected {curr_id}, got {resp.get('id')}")
+
+            if "error" in resp:
+                err = resp["error"]
+                raise RuntimeError(f"MCP Error [{err.get('code')}]: {err.get('message')}")
+
+            return resp.get("result")
 
     def list_tools(self):
         """Fetch available tools from the MCP server"""
@@ -84,9 +100,26 @@ class SplunkMCPClient:
         return content
 
     def close(self):
-        if self.process:
-            self.process.terminate()
-            self.process.wait()
+        if getattr(self, "process", None) is not None:
+            proc = self.process
+            self.process = None
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2)
+            except Exception as e:
+                logger.warning(f"Error closing Splunk MCP Server subprocess: {e}")
+            finally:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
             logger.info("Splunk MCP Server subprocess closed.")
 
 # Simple sanity test when run directly

@@ -361,20 +361,30 @@ def handle_log_audit_action(arguments):
     logger.info(f"Audit log registered: {audit_entry}")
     return {"success": True, "logged_entry": audit_entry}
 
+ALLOWED_SQL_STATEMENTS = {
+    "CREATE INDEX idx_payment_methods_status ON payment_methods(status);",
+    "CREATE INDEX IF NOT EXISTS idx_payment_methods_status ON payment_methods(status);",
+}
+
+
 def handle_execute_remediation(arguments):
     action_type = arguments.get("action_type")
     target = arguments.get("target")
     value = arguments.get("value", "")
     
     if action_type == "execute_sql":
+        if value.strip() not in ALLOWED_SQL_STATEMENTS:
+            msg = "SQL statement rejected: not in approved remediation allowlist."
+            logger.warning(msg)
+            return {"success": False, "message": msg}
         # Run real index creation on SQLite
         try:
             conn = sqlite3.connect(DB_PATH)
             cursor = conn.cursor()
-            cursor.execute(value)
+            cursor.execute(value.strip())
             conn.commit()
             conn.close()
-            msg = f"Database migration executed successfully on SQLite DB: index created with query '{value}'."
+            msg = f"Database migration executed successfully on SQLite DB: index created with query '{value.strip()}'."
             logger.info(msg)
         except Exception as db_err:
             msg = f"Database migration failed on SQLite: {db_err}"

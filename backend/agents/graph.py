@@ -1,7 +1,8 @@
 import os
 import json
+import asyncio
 import logging
-import requests
+import httpx
 from typing import TypedDict, List, Dict, Any
 from langchain_core.messages import BaseMessage, AIMessage, HumanMessage
 from langgraph.graph import StateGraph, END
@@ -44,19 +45,19 @@ def get_mcp_client():
 def is_live_llm_enabled() -> bool:
     return os.environ.get("GEMINI_API_KEY") is not None or os.environ.get("GOOGLE_API_KEY") is not None
 
-def is_ollama_available() -> bool:
+async def is_ollama_available() -> bool:
     try:
-        res = requests.get("http://localhost:11434/api/tags", timeout=2)
-        if res.status_code == 200:
-            # Check if qwen2.5-coder:1.5b or other model is present
-            models = [m.get("name") for m in res.json().get("models", [])]
-            logger.info(f"Ollama local models found: {models}")
-            return True
+        async with httpx.AsyncClient() as client:
+            res = await client.get("http://localhost:11434/api/tags", timeout=2)
+            if res.status_code == 200:
+                models = [m.get("name") for m in res.json().get("models", [])]
+                logger.info(f"Ollama local models found: {models}")
+                return True
     except Exception:
         pass
     return False
 
-def run_live_llm(system_prompt: str, user_content: str, model_name="gemini-1.5-flash") -> str:
+async def run_live_llm(system_prompt: str, user_content: str, model_name="gemini-1.5-flash") -> str:
     """Invokes Google Gemini via langchain_google_genai if keys are configured."""
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -67,13 +68,13 @@ def run_live_llm(system_prompt: str, user_content: str, model_name="gemini-1.5-f
             ("system", system_prompt),
             ("user", user_content)
         ]
-        resp = llm.invoke(messages)
+        resp = await llm.ainvoke(messages)
         return resp.content
     except Exception as e:
         logger.error(f"Live LLM execution failed: {e}. Falling back to Ollama.")
         return ""
 
-def run_ollama_llm(system_prompt: str, user_content: str, model_name="qwen2.5-coder:1.5b") -> str:
+async def run_ollama_llm(system_prompt: str, user_content: str, model_name="qwen2.5-coder:1.5b") -> str:
     """Invokes local Ollama endpoint."""
     try:
         logger.info(f"Invoking Ollama chat model: {model_name}")
@@ -86,26 +87,27 @@ def run_ollama_llm(system_prompt: str, user_content: str, model_name="qwen2.5-co
             ],
             "stream": False
         }
-        res = requests.post(url, json=payload, timeout=30)
-        if res.status_code == 200:
-            return res.json().get("message", {}).get("content", "")
+        async with httpx.AsyncClient() as client:
+            res = await client.post(url, json=payload, timeout=30)
+            if res.status_code == 200:
+                return res.json().get("message", {}).get("content", "")
     except Exception as e:
         logger.error(f"Ollama LLM execution failed: {e}. Falling back to simulator.")
     return ""
 
-def run_agent_reasoning(system_prompt: str, user_content: str, default_mock_content: str) -> str:
+async def run_agent_reasoning(system_prompt: str, user_content: str, default_mock_content: str) -> str:
     """Evaluates the 3-tier execution model (Gemini -> Ollama -> Mock)."""
     # 1. Try Gemini
     if is_live_llm_enabled():
         logger.info("Executing Live Gemini Agent...")
-        resp = run_live_llm(system_prompt, user_content)
+        resp = await run_live_llm(system_prompt, user_content)
         if resp:
             return resp
             
     # 2. Try Ollama Fallback
-    if is_ollama_available():
+    if await is_ollama_available():
         logger.info("Gemini keys missing or failed. Executing Local Ollama Agent...")
-        resp = run_ollama_llm(system_prompt, user_content)
+        resp = await run_ollama_llm(system_prompt, user_content)
         if resp:
             return resp
             
@@ -114,7 +116,7 @@ def run_agent_reasoning(system_prompt: str, user_content: str, default_mock_cont
     return default_mock_content
 
 # Triage Node
-def triage_node(state: AgentState) -> AgentState:
+async def triage_node(state: AgentState) -> AgentState:
     logger.info("Executing Triage Agent...")
     alert_name = state.get("alert_name", "Unknown Incident")
     
@@ -136,12 +138,12 @@ def triage_node(state: AgentState) -> AgentState:
     user_msg = f"Triage Alert: {alert_name}\nSymptoms: {symptoms}\nService: {service}"
     mock_resp = f"Triage Complete. Identified critical incident on service '{service}'. Symptoms: {symptoms}. Handoff to Diagnostician Agent for log analysis."
     
-    response = run_agent_reasoning(TRIAGE_PROMPT, user_msg, mock_resp)
+    response = await run_agent_reasoning(TRIAGE_PROMPT, user_msg, mock_resp)
     state["messages"].append(AIMessage(content=response, name="TriageAgent"))
     return state
 
 # Diagnostician Node
-def diagnostician_node(state: AgentState) -> AgentState:
+async def diagnostician_node(state: AgentState) -> AgentState:
     logger.info("Executing Diagnostician Agent...")
     service = state.get("service")
     symptoms = state.get("symptoms")
@@ -151,8 +153,8 @@ def diagnostician_node(state: AgentState) -> AgentState:
     state["current_node"] = "diagnose"
     
     # Helper to run query with guardrails
-    def run_safe_query(prompt_question: str) -> tuple[str, dict]:
-        spl_res = client.call_tool("generate_spl", {"question": prompt_question})
+    async def run_safe_query(prompt_question: str) -> tuple[str, dict]:
+        spl_res = await asyncio.to_thread(client.call_tool, "generate_spl", {"question": prompt_question})
         spl_query = spl_res.get("spl", "")
         
         is_valid, reason = validate_spl(spl_query)
@@ -160,20 +162,20 @@ def diagnostician_node(state: AgentState) -> AgentState:
             logger.error(f"SPL Guardrail blocked query: {spl_query}. Reason: {reason}")
             raise ValueError(f"SPL Security Policy Violation: {reason}")
             
-        result = client.call_tool("run_splunk_query", {"query": spl_query})
+        result = await asyncio.to_thread(client.call_tool, "run_splunk_query", {"query": spl_query})
         return spl_query, result
 
     try:
         # Step 1: Run query for telemetry/APM/logs
-        tele_spl, telemetry_data = run_safe_query(f"Show anomalies or errors for {service}")
+        tele_spl, telemetry_data = await run_safe_query(f"Show anomalies or errors for {service}")
         state["splunk_queries"].append(tele_spl)
         
         # Step 2: Run query for Git commits
-        git_spl, git_data = run_safe_query(f"show recent git VCS commits for {service}")
+        git_spl, git_data = await run_safe_query(f"show recent git VCS commits for {service}")
         state["splunk_queries"].append(git_spl)
         
         # Step 3: Run query for Kubernetes status
-        k8s_spl, k8s_data = run_safe_query(f"show kubernetes pod status for {service}")
+        k8s_spl, k8s_data = await run_safe_query(f"show kubernetes pod status for {service}")
         state["splunk_queries"].append(k8s_spl)
         
     except ValueError as sec_err:
@@ -224,13 +226,13 @@ def diagnostician_node(state: AgentState) -> AgentState:
             "Root Cause: Misconfigured Redis caching host target. Recommend rolling back commit `1c9a4ef` to restore caching and clear auth failures."
         )
         
-    response = run_agent_reasoning(DIAGNOSTICIAN_PROMPT, user_msg, mock_resp)
+    response = await run_agent_reasoning(DIAGNOSTICIAN_PROMPT, user_msg, mock_resp)
     state["diagnosis"] = response
     state["messages"].append(AIMessage(content=response, name="DiagnosticianAgent"))
     return state
 
 # Remediation Node
-def remediation_node(state: AgentState) -> AgentState:
+async def remediation_node(state: AgentState) -> AgentState:
     logger.info("Executing Remediation Agent...")
     diagnosis = state.get("diagnosis", "")
     service = state.get("service")
@@ -300,7 +302,7 @@ def remediation_node(state: AgentState) -> AgentState:
         user_msg = f"Compile remediation recommendations for {service} based on diagnosis: {diagnosis}"
         mock_resp = f"Proposed remediation plans compiled: \n1. {options[0]['title']} \n2. {options[1]['title']}. Requesting operator authorization to apply one of these remedies."
         
-        response = run_agent_reasoning(REMEDIATION_PROMPT, user_msg, mock_resp)
+        response = await run_agent_reasoning(REMEDIATION_PROMPT, user_msg, mock_resp)
         state["messages"].append(AIMessage(content=response, name="RemediationAgent"))
         return state
         
@@ -310,6 +312,7 @@ def remediation_node(state: AgentState) -> AgentState:
         if not selected or "action_type" not in selected:
             # Fallback to first option if empty
             selected = options[0]
+            state["proposed_remediation"]["selected_option"] = selected
             
         action_type = selected["action_type"]
         target = selected["target"]
@@ -317,7 +320,7 @@ def remediation_node(state: AgentState) -> AgentState:
         
         logger.info(f"Remediation approved by human: {action_type} on {target} ({value})")
         client = get_mcp_client()
-        exec_res = client.call_tool("execute_remediation", {
+        exec_res = await asyncio.to_thread(client.call_tool, "execute_remediation", {
             "action_type": action_type,
             "target": target,
             "value": value
@@ -342,7 +345,7 @@ def remediation_node(state: AgentState) -> AgentState:
     return state
 
 # Auditor Node
-def auditor_node(state: AgentState) -> AgentState:
+async def auditor_node(state: AgentState) -> AgentState:
     logger.info("Executing Auditor Agent...")
     client = get_mcp_client()
     state["current_node"] = "audit"
@@ -350,11 +353,14 @@ def auditor_node(state: AgentState) -> AgentState:
     service = state.get("service")
     diagnosis = state.get("diagnosis", "")
     remediation = state.get("proposed_remediation", {})
-    status = state.get("remediation_status")
+    selected_option = remediation.get("selected_option") or {}
+    action_type = selected_option.get("action_type") or remediation.get("action_type") or "none"
+    target = selected_option.get("target") or remediation.get("target") or "none"
+    status = state.get("remediation_status") or "unknown"
     
     # Log audit trail to Splunk
-    audit_msg = f"Completed incident resolution for {service}. Diagnosis: {diagnosis[:150]}... Action: {remediation.get('action_type')} on {remediation.get('target')} - Status: {status}"
-    audit_res = client.call_tool("log_audit_action", {
+    audit_msg = f"Completed incident resolution for {service}. Diagnosis: {diagnosis[:150]}... Action: {action_type} on {target} - Status: {status}"
+    audit_res = await asyncio.to_thread(client.call_tool, "log_audit_action", {
         "agent_name": "AuditorAgent",
         "action": audit_msg,
         "status": "success",
@@ -371,11 +377,11 @@ def auditor_node(state: AgentState) -> AgentState:
         f"### RCA Findings\n"
         f"{diagnosis}\n\n"
         f"### Resolution Actions\n"
-        f"Action: {remediation.get('action_type')} on {remediation.get('target')}\n"
+        f"Action: {action_type} on {target}\n"
         f"Auditing logged to Splunk index: {json.dumps(audit_res.get('logged_entry'))}\n"
     )
     
-    response = run_agent_reasoning(
+    response = await run_agent_reasoning(
         AUDITOR_PROMPT, 
         f"Generate post-mortem report for {service} resolved with status {status}", 
         post_mortem

@@ -123,11 +123,21 @@ Navigate to **http://localhost:3000** in your browser.
 
 ## Environment Variables
 
-Create a `.env` file in the `backend/` directory:
+Copy `.env.example` to `.env` (or `backend/.env`) and configure your values:
 
 ```bash
 # backend/.env
 GEMINI_API_KEY="your-google-gemini-api-key-here"
+ALLOWED_ORIGINS="http://localhost:3000,http://127.0.0.1:3000"
+DEVPULSE_API_TOKEN=""
+DEVPULSE_AUTH_REQUIRED="false"
+```
+
+For the frontend (`frontend/.env.local`), you can optionally configure:
+
+```bash
+NEXT_PUBLIC_BACKEND_URL="http://localhost:8000"
+NEXT_PUBLIC_API_TOKEN=""
 ```
 
 > **API Key kahan se milegi?** Get your free Gemini API key at [Google AI Studio](https://aistudio.google.com/app/apikey).
@@ -152,6 +162,8 @@ devpulse-ai/
 │   ├── package.json         # Node.js dependencies
 │   └── next.config.ts       # Next.js configuration
 ├── run.sh                   # One-command startup script
+├── .env.example             # Environment variable template
+├── LICENSE                  # MIT License
 ├── logo.png                 # Project logo
 └── README.md
 ```
